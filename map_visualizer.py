@@ -33,7 +33,9 @@ class MapVisualizer:
             folium.Map instance
         """
         # Determine map center and bounds
-        all_coords = fastest_route.get('coordinates', []) + safest_route.get('coordinates', [])
+        fastest_coords = fastest_route.get('coordinates', []) if fastest_route else []
+        safest_coords = safest_route.get('coordinates', []) if safest_route else []
+        all_coords = fastest_coords + safest_coords
         
         if not all_coords:
             # Default to SF downtown
@@ -51,40 +53,58 @@ class MapVisualizer:
         )
         
         # Add fastest route (gray)
-        fastest_coords = fastest_route.get('coordinates', [])
-        if fastest_coords:
-            folium.PolyLine(
-                fastest_coords,
-                color='gray',
-                weight=5,
-                opacity=0.7,
-                popup='Fastest Route'
-            ).add_to(m)
+        if fastest_route:
+            fastest_coords = fastest_route.get('coordinates', [])
+            if fastest_coords:
+                folium.PolyLine(
+                    fastest_coords,
+                    color='gray',
+                    weight=5,
+                    opacity=0.7,
+                    popup='Fastest Route'
+                ).add_to(m)
         
         # Add safest route (green)
-        safest_coords = safest_route.get('coordinates', [])
-        if safest_coords:
-            folium.PolyLine(
-                safest_coords,
-                color='green',
-                weight=5,
-                opacity=0.7,
-                popup='AI-Safe Route'
-            ).add_to(m)
+        if safest_route:
+            safest_coords = safest_route.get('coordinates', [])
+            if safest_coords:
+                folium.PolyLine(
+                    safest_coords,
+                    color='green',
+                    weight=5,
+                    opacity=0.7,
+                    popup='AI-Safe Route'
+                ).add_to(m)
         
         # Add origin and destination markers
-        if fastest_coords:
-            folium.Marker(
-                fastest_coords[0],
-                popup='Origin',
-                icon=folium.Icon(color='blue', icon='home')
-            ).add_to(m)
-            
-            folium.Marker(
-                fastest_coords[-1],
-                popup='Destination',
-                icon=folium.Icon(color='red', icon='flag')
-            ).add_to(m)
+        if fastest_route and fastest_route.get('coordinates'):
+            fastest_coords = fastest_route.get('coordinates', [])
+            if fastest_coords:
+                folium.Marker(
+                    fastest_coords[0],
+                    popup='Origin',
+                    icon=folium.Icon(color='blue', icon='home')
+                ).add_to(m)
+                
+                folium.Marker(
+                    fastest_coords[-1],
+                    popup='Destination',
+                    icon=folium.Icon(color='red', icon='flag')
+                ).add_to(m)
+        elif safest_route and safest_route.get('coordinates'):
+            safest_coords = safest_route.get('coordinates', [])
+            if safest_coords:
+                folium.Marker(
+                    safest_coords[0],
+                    popup='Origin',
+                    icon=folium.Icon(color='blue', icon='home')
+                ).add_to(m)
+                
+                folium.Marker(
+                    safest_coords[-1],
+                    popup='Destination',
+                    icon=folium.Icon(color='red', icon='flag')
+                ).add_to(m)
         
         # Add crime points if requested
         if show_crimes and self.crime_processor.crime_gdf is not None:

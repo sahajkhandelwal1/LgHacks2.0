@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Pharos Map</title>
+    <meta name="viewport" content="initial-scale=1,maximum-scale=1,user-scalable=no">
+    <link href="https://api.mapbox.com/mapbox-gl-js/v3.0.1/mapbox-gl.css" rel="stylesheet">
+    <script src="https://api.mapbox.com/mapbox-gl-js/v3.0.1/mapbox-gl.js"></script>
+    <style>
+        body { margin: 0; padding: 0; }
+        #map { position: absolute; top: 0; bottom: 0; width: 100%; }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <script>
+        mapboxgl.accessToken = 'pk.eyJ1Ijoic2FoYWpraGFuZGVsd2FsIiwiYSI6ImNtaDZsMGdzMjBkYTYyam9hOXg0cmw4bjEifQ.hvnMCT1ZYKsXVqneR2hgJA';
+        
+        const map = new mapboxgl.Map({
+            container: 'map',
+            style: 'mapbox://styles/mapbox/dark-v11',
+            center: [-122.4194, 37.7749],
+            zoom: 13
+        });
+
+            // No bounds restriction for now
+
+        let routeSources = [];
+        let markers = [];
+        let currentRoutes = [];
+        let selectedRouteId = null;
+        let userLocationMarker = null;
+        let isNavigationMode = false;
+
+        // Listen for messages from parent window
+        window.addEventListener('message', (event) => {
+            const { type, data } = event.data;
+            console.log("[v0] Received message:", type, data);
+            
+            if (type === 'UPDATE_ROUTES') {
+                currentRoutes = data.routes;
+                selectedRouteId = data.selectedRouteId;
+                updateRoutes(data.routes, data.selectedRouteId);
+            } else if (type === 'START_NAVIGATION') {
+                console.log("[v0] Starting navigation mode");
+                console.log("[v0] Navigation route data:", data.route);
+                console.log("[v0] Route geometry:", data.route.geometry);
+                console.log("[v0] Route color:", data.route.color);
+                isNavigationMode = true;
+                startNavigation(data.route);
+            } else if (type === 'UPDATE_USER_LOCATION') {
+                updateUserLocation(data.location, data.heading);
+            }
+        });
+
+        function startNavigation(route) {
+            console.log("[v0] Starting navigation with route:", route);
+            
+            // Wait for map to be ready
+            if (!map.isStyleLoaded()) {
+                console.log("[v0] Map style not loaded, waiting...");
+                map.on('styleload', () => {
+                    console.log("[v0] Map style loaded, starting navigation");
+                    startNavigation(route);
+                });
+                return;
+            }
+            
+            // Clear existing route layers but keep navigation route
+            routeSources.forEach(id => {
+                if (map.getLayer(`route-layer-${id}`)) {
+                    map.removeLayer(`route-layer-${id}`);
+                }
+                if (map.getLayer(`route-layer-${id}-outline`)) {
+                    map.removeLayer(`route-layer-${id}-outline`);
+                }
+                if (map.getSource(`route-${id}`)) {
+                    map.removeSource(`route-${id}`);
+                }
+            });
+            routeSources = [];
+            markers.forEach(marker => marker.remove());
+            markers = [];
+
+            // Add navigation route
+            console.log("[v0] Adding navigation route with geometry:", route.geometry);
+            
+            // Ensure geometry is valid
+            if (!route.geometry || !route.geometry.coordinates || route.geometry.coordinates.length === 0) {
+                console.error("[v0] Invalid route geometry:", route.geometry);
+                console.log("[v0] Creating fallback route for testing");
+                // Create a simple test route
+                route.geometry = {
+                    type: "LineString",
+                    coordinates: [
+                        [-122.4194, 37.7749],
+                        [-122.4094, 37.7849]
+                    ]
+                };
+                route.color = route.color || '#FF0000';
+            }
+            
+            // Remove existing navigation route if it exists
+            if (map.getLayer('nav-route')) {
+                map.removeLayer('nav-route');
+            }
+            if (map.getLayer('nav-route-outline')) {
+                map.removeLayer('nav-route-outline');
+            }
+            if (map.getSource('nav-route')) {
+                map.removeSource('nav-route');
+            }
+            
+            // Add the route source
+            map.addSource('nav-route', {
+                type: 'geojson',
+                data: {
+                    type: 'Feature',
+                    geometry: route.geometry
+                }
+            });
+
+            // Add outline layer
+            map.addLayer({
+                id: 'nav-route-outline',
+                type: 'line',
+                source: 'nav-route',
+                layout: {
+                    'line-join': 'round',
+                    'line-cap': 'round'
+                },
+                paint: {
+                    'line-color': '#000000',
+                    'line-width': 12,
+                    'line-opacity': 0.8
+                }
+            });
+
+            // Add main route layer
+            map.addLayer({
+                id: 'nav-route',
+                type: 'line',
+                source: 'nav-route',
+                layout: {
+                    'line-join': 'round',
+                    'line-cap': 'round'
+                },
+                paint: {
+                    'line-color': route.color || '#FF0000',
+                    'line-width': 8,
+                    'line-opacity': 1.0
+                }
+            });
+            
+            console.log("[v0] Route layers added successfully");
+            console.log("[v0] Map layers after adding route:", map.getStyle().layers.map(l => l.id).filter(id => id.includes('nav-route')));
+
+            // Add destination marker
+            const coords = route.geometry.coordinates;
+            const endMarker = new mapboxgl.Marker({ color: '#10b981' })
+                .setLngLat(coords[coords.length - 1])
+                .addTo(map);
+            markers.push(endMarker);
+            
+            console.log("[v0] Destination marker added at:", coords[coords.length - 1]);
+
+            // Fit to route
+            const bounds = new mapboxgl.LngLatBounds();
+            coords.forEach(coord => bounds.extend(coord));
+            map.fitBounds(bounds, { padding: 80 });
+            
+            // Set top-down view
+            map.easeTo({ 
+                pitch: 0, 
+                bearing: 0,
+                duration: 1000
+            });
+        }
+
+        function createHeadingCone(lng, lat, heading) {
+            const radius = 0.0005; // Increased from 0.0003 (~50 meters)
+            const angle = 50; // Increased from 45 degrees (100 degree cone)
+            
+            console.log("[v0] Creating heading cone at", lng, lat, "with heading", heading);
+            
+            // Convert heading to radians (heading is in degrees, 0 = north)
+            const headingRad = (heading - 90) * Math.PI / 180; // Adjust for map coordinates
+            
+            // Create cone points
+            const points = [[lng, lat]]; // Start at user location
+            
+            // Create arc for the cone
+            for (let i = -angle; i <= angle; i += 5) {
+                const angleRad = headingRad + (i * Math.PI / 180);
+                const x = lng + radius * Math.cos(angleRad);
+                const y = lat + radius * Math.sin(angleRad);
+                points.push([x, y]);
+            }
+            
+            points.push([lng, lat]); // Close the polygon
+            
+            return {
+                type: 'Feature',
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [points]
+                }
+            };
+        }
+
+            function updateUserLocation(location, heading) {
+                // GPS tracking disabled - no user location updates
+                console.log("[v0] GPS tracking disabled - user location updates ignored");
+                return; // Exit early, do nothing
+            }
+
+        function updateRoutes(routes, selectedId) {
+            if (isNavigationMode) return;
+
+            // Remove existing route layers and sources
+            routeSources.forEach(id => {
+                if (map.getLayer(`route-layer-${id}`)) {
+                    map.removeLayer(`route-layer-${id}`);
+                }
+                if (map.getLayer(`route-layer-${id}-outline`)) {
+                    map.removeLayer(`route-layer-${id}-outline`);
+                }
+                if (map.getSource(`route-${id}`)) {
+                    map.removeSource(`route-${id}`);
+                }
+            });
+            routeSources = [];
+
+            // Remove existing markers
+            markers.forEach(marker => marker.remove());
+            markers = [];
+
+            if (!routes || routes.length === 0) return;
+
+            routes.forEach(route => {
+                const isSelected = route.id === selectedId;
+                
+                map.addSource(`route-${route.id}`, {
+                    type: 'geojson',
+                    data: {
+                        type: 'Feature',
+                        properties: {
+                            routeId: route.id
+                        },
+                        geometry: route.geometry
+                    }
+                });
+
+                // Add outline layer for better visibility
+                map.addLayer({
+                    id: `route-layer-${route.id}-outline`,
+                    type: 'line',
+                    source: `route-${route.id}`,
+                    layout: {
+                        'line-join': 'round',
+                        'line-cap': 'round'
+                    },
+                    paint: {
+                        'line-color': '#000000',
+                        'line-width': isSelected ? 9 : 6,
+                        'line-opacity': isSelected ? 0.5 : 0.2
+                    }
+                });
+
+                // Add main route layer
+                map.addLayer({
+                    id: `route-layer-${route.id}`,
+                    type: 'line',
+                    source: `route-${route.id}`,
+                    layout: {
+                        'line-join': 'round',
+                        'line-cap': 'round'
+                    },
+                    paint: {
+                        'line-color': route.color,
+                        'line-width': isSelected ? 7 : 4,
+                        'line-opacity': isSelected ? 1.0 : 0.6
+                    }
+                });
+
+                map.on('click', `route-layer-${route.id}`, () => {
+                    window.parent.postMessage({ 
+                        type: 'ROUTE_SELECTED', 
+                        data: { routeId: route.id } 
+                    }, '*');
+                });
+
+                // Change cursor on hover
+                map.on('mouseenter', `route-layer-${route.id}`, () => {
+                    map.getCanvas().style.cursor = 'pointer';
+                });
+
+                map.on('mouseleave', `route-layer-${route.id}`, () => {
+                    map.getCanvas().style.cursor = '';
+                });
+
+                routeSources.push(route.id);
+            });
+
+            // Add start and end markers
+            if (routes[0]?.geometry?.coordinates) {
+                const coords = routes[0].geometry.coordinates;
+                
+                // Start marker (yellow)
+                const startMarker = new mapboxgl.Marker({ color: '#FFD60A' })
+                    .setLngLat(coords[0])
+                    .addTo(map);
+                markers.push(startMarker);
+
+                // End marker (green)
+                const endMarker = new mapboxgl.Marker({ color: '#10b981' })
+                    .setLngLat(coords[coords.length - 1])
+                    .addTo(map);
+                markers.push(endMarker);
+
+                // Fit map to show all routes
+                const bounds = new mapboxgl.LngLatBounds();
+                coords.forEach(coord => bounds.extend(coord));
+                map.fitBounds(bounds, { padding: 80 });
+            }
+        }
+
+        // Notify parent that map is ready
+        map.on('load', () => {
+            window.parent.postMessage({ type: 'MAP_READY' }, '*');
+        });
+    </script>
+</body>
+</html>

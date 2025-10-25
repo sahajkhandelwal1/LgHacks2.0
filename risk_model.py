@@ -172,28 +172,47 @@ class RiskScorer:
         if len(nearby) == 0:
             return 15.0  # Base risk even with no crimes
         
-        # Calculate risk based on crime count with higher variance
-        base_risk = len(nearby) * 20  # Higher multiplier for more variance
+        # Deduplicate crimes in the same area to prevent double counting
+        nearby = self._deduplicate_crimes(nearby)
         
-        # Add severity weighting
+        # Calculate risk with proper aggregation to prevent scores > 100
+        crime_count = len(nearby)
+        
+        # Base risk with logarithmic scaling to prevent excessive scores
+        if crime_count == 0:
+            base_risk = 5
+        elif crime_count <= 5:
+            base_risk = 10 + (crime_count * 8)  # 10-50 for 0-5 crimes
+        elif crime_count <= 15:
+            base_risk = 50 + ((crime_count - 5) * 3)  # 50-80 for 5-15 crimes
+        else:
+            base_risk = 80 + min(20, (crime_count - 15) * 1)  # 80-100 for 15+ crimes
+        
+        # Add severity weighting with diminishing returns
         severity_bonus = 0
-        for _, crime in nearby.iterrows():
-            crime_type = crime.get('crime_type', 'other')
+        crime_types = nearby['crime_type'].value_counts()
+        
+        for crime_type, count in crime_types.items():
             if crime_type == 'assault':
-                severity_bonus += 15
+                # Diminishing returns: 15 + 7.5 + 5 + 3.75 + 3 + 2.5...
+                bonus = sum(15 / (i + 1) for i in range(min(count, 8)))
+                severity_bonus += bonus
             elif crime_type == 'burglary':
-                severity_bonus += 10
+                bonus = sum(10 / (i + 1) for i in range(min(count, 8)))
+                severity_bonus += bonus
             elif crime_type in ['theft', 'vandalism']:
-                severity_bonus += 5
+                bonus = sum(5 / (i + 1) for i in range(min(count, 8)))
+                severity_bonus += bonus
         
         total_risk = base_risk + severity_bonus
         
-        # Add some randomness for realistic variance
+        # Add some randomness for realistic variance (reduced)
         import random
-        random_factor = random.uniform(0.7, 1.3)
+        random_factor = random.uniform(0.9, 1.1)  # Reduced variance
         total_risk *= random_factor
         
-        return min(100, max(10, total_risk))  # Minimum 10, maximum 100
+        # Ensure risk score is properly capped
+        return min(100, max(5, total_risk))  # Minimum 5, maximum 100
     
     def score_route_segments(self, route_coords: List[Tuple[float, float]], 
                            day_of_week: int = 0, hour: int = 20) -> List[float]:
@@ -214,6 +233,110 @@ class RiskScorer:
             risk_scores.append(risk)
         
         return risk_scores
+    
+    def _deduplicate_crimes(self, crimes_df):
+        """Remove duplicate crimes in the same area to prevent double counting."""
+        if len(crimes_df) == 0:
+            return crimes_df
+        
+        # Group crimes by rounded coordinates (within ~50m)
+        crimes_df = crimes_df.copy()
+        crimes_df['lat_rounded'] = crimes_df['lat'].round(3)  # ~100m precision
+        crimes_df['lon_rounded'] = crimes_df['lon'].round(3)
+        
+        # Keep only one crime per rounded location
+        deduplicated = crimes_df.drop_duplicates(subset=['lat_rounded', 'lon_rounded', 'crime_type'])
+        
+        return deduplicated.drop(['lat_rounded', 'lon_rounded'], axis=1)
+    
+    def analyze_route_safety(self, coordinates: List[List[float]], 
+                           day_of_week: int = 0, hour: int = 20) -> dict:
+        """
+        Analyze route safety for API integration.
+        
+        Args:
+            coordinates: List of [lon, lat] coordinates (GeoJSON format)
+            day_of_week: Day of week (0=Monday, 6=Sunday)
+            hour: Hour of day (0-23)
+            
+        Returns:
+            Dictionary with safety analysis results
+        """
+        try:
+            # Convert coordinates to (lat, lon) format
+            route_coords = [(coord[1], coord[0]) for coord in coordinates]
+            
+            # Sample every 10th point for performance
+            sample_points = route_coords[::10]
+            
+            if not sample_points:
+                return {
+                    'score': 50,
+                    'nearby_crimes': 0,
+                    'violent_crimes': 0,
+                    'property_crimes': 0,
+                    'avg_risk': 5.0,
+                    'max_risk': 5.0
+                }
+            
+            # Calculate risk scores
+            risk_scores = []
+            total_crimes = 0
+            violent_crimes = 0
+            property_crimes = 0
+            
+            for lat, lon in sample_points:
+                # Get risk score
+                risk_score = self.predict_risk(lat, lon, day_of_week, hour)
+                risk_scores.append(risk_score)
+                
+                # Get nearby crimes for statistics
+                point = self.crime_processor._create_point(lon, lat)
+                nearby_crimes = self.crime_processor.get_crimes_near_point(point, radius_meters=75)
+                
+                if len(nearby_crimes) > 0:
+                    total_crimes += len(nearby_crimes)
+                    
+                    # Count violent crimes
+                    violent_types = ['Assault', 'Robbery', 'Homicide', 'Sex Offense', 'Kidnapping']
+                    violent_count = len(nearby_crimes[
+                        nearby_crimes['crime_type'].str.contains('|'.join(violent_types), case=False, na=False)
+                    ])
+                    violent_crimes += violent_count
+                    
+                    # Count property crimes
+                    property_types = ['Theft', 'Burglary', 'Vandalism']
+                    property_count = len(nearby_crimes[
+                        nearby_crimes['crime_type'].str.contains('|'.join(property_types), case=False, na=False)
+                    ])
+                    property_crimes += property_count
+            
+            # Calculate safety metrics
+            avg_risk = np.mean(risk_scores) if risk_scores else 5.0
+            max_risk = np.max(risk_scores) if risk_scores else 5.0
+            
+            # Convert risk score to safety score (0-100, higher is safer)
+            safety_score = max(0, min(100, 100 - avg_risk))
+            
+            return {
+                'score': int(safety_score),
+                'nearby_crimes': total_crimes,
+                'violent_crimes': violent_crimes,
+                'property_crimes': property_crimes,
+                'avg_risk': float(avg_risk),
+                'max_risk': float(max_risk)
+            }
+            
+        except Exception as e:
+            print(f"❌ Route safety analysis error: {e}")
+            return {
+                'score': 50,
+                'nearby_crimes': 0,
+                'violent_crimes': 0,
+                'property_crimes': 0,
+                'avg_risk': 5.0,
+                'max_risk': 5.0
+            }
 
 
 def initialize_risk_scorer(crime_data_path: str) -> RiskScorer:

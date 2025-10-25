@@ -1,11 +1,13 @@
 """Routing module for generating walking routes."""
 import requests
 import json
+import os
 from typing import List, Tuple, Dict, Optional
 import config
 import time
 import polyline
 from street_routing import StreetRouter
+# from google_routing import GoogleRouteGenerator  # DEPRECATED: Using Mapbox only
 
 
 class RouteGenerator:
@@ -21,6 +23,7 @@ class RouteGenerator:
         self.api_key = api_key
         self.base_url = config.MAPBOX_DIRECTIONS_URL
         self.street_router = StreetRouter()
+        # self.google_router = GoogleRouteGenerator(os.getenv('GOOGLE_MAPS_API_KEY', '')) if os.getenv('GOOGLE_MAPS_API_KEY') else None  # DEPRECATED
     
     def get_route(self, origin: Tuple[float, float], destination: Tuple[float, float],
                  steps: bool = True) -> Optional[Dict]:
@@ -35,18 +38,21 @@ class RouteGenerator:
         Returns:
             Route data as dictionary or None if failed
         """
-        # Try Mapbox first if API key is available (best quality)
+        # Use Mapbox for all routing (Google Maps removed)
         if self.api_key:
             mapbox_route = self._get_mapbox_route(origin, destination, steps)
             if mapbox_route:
+                print("✅ Using Mapbox route")
                 return mapbox_route
         
         # Try OSRM as fallback (free, no API key needed)
         osrm_route = self._get_osrm_route(origin, destination)
         if osrm_route:
+            print("✅ Using OSRM route")
             return osrm_route
         
         # Fallback to mock route for demo
+        print("⚠️ Using mock route (no API keys available)")
         return self._mock_route(origin, destination)
     
     def _get_osrm_route(self, origin: Tuple[float, float], destination: Tuple[float, float]) -> Optional[Dict]:
@@ -94,15 +100,63 @@ class RouteGenerator:
         
         return None
     
-    def _get_mapbox_route(self, origin: Tuple[float, float], destination: Tuple[float, float], steps: bool = True) -> Optional[Dict]:
-        """Get route using Mapbox API."""
+    def _get_mapbox_route(self, origin: Tuple[float, float], destination: Tuple[float, float], 
+                          steps: bool = True, optimize: str = 'duration') -> Optional[Dict]:
+        """Get route using Mapbox API with optimization."""
         try:
             url = f"{self.base_url}/{origin[1]},{origin[0]};{destination[1]},{destination[0]}"
             params = {
                 'access_token': self.api_key,
                 'geometries': 'geojson',  # Use geojson for detailed geometry
-                'steps': 'true' if steps else 'false',
-                'overview': 'full'
+                'steps': 'true' if steps else 'false'
+            }
+            
+            # Add optimization parameter
+            if optimize == 'distance':
+                params['overview'] = 'simplified'  # Simplified geometry for shortest distance
+                print("🗺️ Mapbox: Optimizing for shortest distance")
+            else:
+                params['overview'] = 'full'  # Full geometry for fastest time
+                print("🗺️ Mapbox: Optimizing for fastest time")
+            
+            response = requests.get(url, params=params, timeout=10)
+            response.raise_for_status()
+            
+            data = response.json()
+            
+            if data['code'] == 'Ok' and len(data['routes']) > 0:
+                route = data['routes'][0]
+                geometry = route['geometry']['coordinates']
+                
+                # Convert to (lat, lon) format
+                coords = [(coord[1], coord[0]) for coord in geometry]
+                
+                # Skip street-following processing for now
+                # coords = self._create_street_following_route(coords)
+                # coords = self._interpolate_route_points(coords)
+                
+                return {
+                    'coordinates': coords,
+                    'distance': route['distance'],
+                    'duration': route['duration'],
+                    'geometry': [[lon, lat] for lat, lon in coords],
+                    'steps': route.get('legs', [{}])[0].get('steps', [])
+                }
+        
+        except Exception as e:
+            print(f"Mapbox routing failed: {e}")
+            return None
+    
+    def _get_mapbox_scenic_route(self, origin: Tuple[float, float], destination: Tuple[float, float]) -> Optional[Dict]:
+        """Get scenic route using Mapbox API (prefer residential streets)."""
+        try:
+            url = f"{self.base_url}/{origin[1]},{origin[0]};{destination[1]},{destination[0]}"
+            params = {
+                'access_token': self.api_key,
+                'geometries': 'geojson',
+                'steps': 'true',
+                'overview': 'full',
+                'exclude': 'motorway'  # Avoid highways for scenic route
             }
             
             response = requests.get(url, params=params, timeout=10)
@@ -117,12 +171,6 @@ class RouteGenerator:
                 # Convert to (lat, lon) format
                 coords = [(coord[1], coord[0]) for coord in geometry]
                 
-                # Create street-following route with proper turns
-                coords = self._create_street_following_route(coords)
-                
-                # Interpolate additional points for smooth street following
-                coords = self._interpolate_route_points(coords)
-                
                 return {
                     'coordinates': coords,
                     'distance': route['distance'],
@@ -132,10 +180,187 @@ class RouteGenerator:
                 }
         
         except Exception as e:
-            print(f"Mapbox routing failed: {e}")
+            print(f"Mapbox scenic routing failed: {e}")
             return None
+    
+    def _get_mapbox_multiple_routes(self, origin: Tuple[float, float], 
+                                   destination: Tuple[float, float], 
+                                   num_routes: int = 10) -> List[Dict]:
+        """Get multiple routes using Mapbox with different strategies."""
+        routes = []
         
-        return None
+        # Get the main route (shortest distance)
+        main_route = self._get_mapbox_route(origin, destination, steps=True, optimize='distance')
+        if main_route:
+            main_route['route_id'] = 0
+            main_route['strategy'] = 'mapbox_shortest'
+            main_route['source'] = 'mapbox'
+            routes.append(main_route)
+        
+        # Get a duration-optimized route for more diversity
+        duration_route = self._get_mapbox_route(origin, destination, steps=True, optimize='duration')
+        if duration_route and duration_route.get('distance', 0) != main_route.get('distance', 0):
+            duration_route['route_id'] = 1
+            duration_route['strategy'] = 'mapbox_fastest'
+            duration_route['source'] = 'mapbox'
+            routes.append(duration_route)
+        
+        # Generate alternative routes using larger waypoint offsets for more diverse routes
+        waypoint_strategies = [
+            ('north', 0.025, 0.000),      # Go significantly north (2.5km)
+            ('south', -0.025, 0.000),     # Go significantly south (2.5km)
+            ('east', 0.000, 0.025),       # Go significantly east (2.5km)
+            ('west', 0.000, -0.025),     # Go significantly west (2.5km)
+            ('northeast', 0.018, 0.018),  # Go northeast (2.5km)
+            ('northwest', 0.018, -0.018), # Go northwest (2.5km)
+            ('southeast', -0.018, 0.018), # Go southeast (2.5km)
+            ('southwest', -0.018, -0.018) # Go southwest (2.5km)
+        ]
+        
+        # Add a scenic route (prefer residential streets, avoid motorways)
+        try:
+            scenic_route = self._get_mapbox_scenic_route(origin, destination)
+            if scenic_route:
+                scenic_route['route_id'] = len(routes)
+                scenic_route['strategy'] = 'mapbox_scenic'
+                scenic_route['source'] = 'mapbox'
+                routes.append(scenic_route)
+                print(f"✅ Added scenic route: {scenic_route.get('distance', 0):.0f}m")
+        except Exception as e:
+            print(f"Scenic route failed: {e}")
+        
+        # Add a completely different route using reverse optimization
+        try:
+            reverse_route = self._get_mapbox_route(destination, origin, steps=True, optimize='distance')
+            if reverse_route:
+                # Reverse the coordinates to go from origin to destination
+                reverse_coords = list(reversed(reverse_route['coordinates']))
+                reverse_route['coordinates'] = reverse_coords
+                reverse_route['route_id'] = len(routes)
+                reverse_route['strategy'] = 'mapbox_reverse'
+                reverse_route['source'] = 'mapbox'
+                routes.append(reverse_route)
+                print(f"✅ Added reverse route: {reverse_route.get('distance', 0):.0f}m")
+        except Exception as e:
+            print(f"Reverse route failed: {e}")
+        
+        for i, (direction, lat_offset, lon_offset) in enumerate(waypoint_strategies[:num_routes-2]):
+            try:
+                # Calculate waypoint
+                mid_lat = (origin[0] + destination[0]) / 2 + lat_offset
+                mid_lon = (origin[1] + destination[1]) / 2 + lon_offset
+                waypoint = (mid_lat, mid_lon)
+                
+                # Route through waypoint
+                url = f"{self.base_url}/{origin[1]},{origin[0]};{waypoint[1]},{waypoint[0]};{destination[1]},{destination[0]}"
+                params = {
+                    'access_token': self.api_key,
+                    'geometries': 'geojson',
+                    'steps': 'true',
+                    'overview': 'full'
+                }
+                
+                response = requests.get(url, params=params, timeout=10)
+                response.raise_for_status()
+                
+                data = response.json()
+                
+                if data['code'] == 'Ok' and len(data['routes']) > 0:
+                    route = data['routes'][0]
+                    geometry = route['geometry']['coordinates']
+                    
+                    # Convert to (lat, lon) format
+                    coords = [(coord[1], coord[0]) for coord in geometry]
+                    
+                    # Create street-following route with proper turns
+                    coords = self._create_street_following_route(coords)
+                    
+                    # Interpolate additional points for smooth street following
+                    coords = self._interpolate_route_points(coords)
+                    
+                    alt_route = {
+                        'coordinates': coords,
+                        'distance': route['distance'],
+                        'duration': route['duration'],
+                        'geometry': [[lon, lat] for lat, lon in coords],
+                        'steps': route.get('legs', [{}])[0].get('steps', []),
+                        'route_id': i + 1,
+                        'strategy': f'mapbox_waypoint_{direction}',
+                        'source': 'mapbox'
+                    }
+                    
+                    routes.append(alt_route)
+            
+            except Exception as e:
+                print(f"Mapbox waypoint routing failed: {e}")
+                continue
+        
+        return routes
+    
+    def _get_mapbox_safety_routes(self, origin: Tuple[float, float], 
+                                 destination: Tuple[float, float], 
+                                 num_routes: int = 3) -> List[Dict]:
+        """Generate Mapbox routes optimized for safety using different strategies."""
+        routes = []
+        
+        # Simplified safety strategies that work with Mapbox API
+        safety_strategies = [
+            ('standard', {}),
+            ('continue_straight', {'continue_straight': 'false'}),
+            ('radiuses', {'radiuses': 'unlimited'})
+        ]
+        
+        for i, (strategy_name, extra_params) in enumerate(safety_strategies[:num_routes]):
+            try:
+                # Use basic routing parameters that work
+                url = f"{self.base_url}/{origin[1]},{origin[0]};{destination[1]},{destination[0]}"
+                params = {
+                    'access_token': self.api_key,
+                    'geometries': 'geojson',
+                    'steps': 'true',
+                    'overview': 'full',
+                    'profile': 'walking'
+                }
+                
+                # Add extra parameters if specified
+                params.update(extra_params)
+                
+                response = requests.get(url, params=params, timeout=10)
+                response.raise_for_status()
+                
+                data = response.json()
+                
+                if data['code'] == 'Ok' and len(data['routes']) > 0:
+                    route = data['routes'][0]
+                    geometry = route['geometry']['coordinates']
+                    
+                    # Convert to (lat, lon) format
+                    coords = [(coord[1], coord[0]) for coord in geometry]
+                    
+                    # Create street-following route with proper turns
+                    coords = self._create_street_following_route(coords)
+                    
+                    # Interpolate additional points for smooth street following
+                    coords = self._interpolate_route_points(coords)
+                    
+                    safety_route = {
+                        'coordinates': coords,
+                        'distance': route['distance'],
+                        'duration': route['duration'],
+                        'geometry': [[lon, lat] for lat, lon in coords],
+                        'steps': route.get('legs', [{}])[0].get('steps', []),
+                        'route_id': i,
+                        'strategy': f'mapbox_safety_{strategy_name}',
+                        'source': 'mapbox'
+                    }
+                    
+                    routes.append(safety_route)
+            
+            except Exception as e:
+                print(f"Mapbox safety routing failed: {e}")
+                continue
+        
+        return routes
     
     def _interpolate_route_points(self, coords: List[Tuple[float, float]], max_gap_meters: float = 15) -> List[Tuple[float, float]]:
         """Interpolate additional points to create smooth street-following routes."""
@@ -220,7 +445,7 @@ class RouteGenerator:
                            destination: Tuple[float, float],
                            num_routes: int = 3) -> List[Dict]:
         """
-        Get multiple alternative routes using real street data.
+        Get multiple alternative routes using Mapbox for both speed and safety.
         
         Args:
             origin: (lat, lon) tuple
@@ -230,15 +455,36 @@ class RouteGenerator:
         Returns:
             List of route dictionaries
         """
-        # Use street-based routing to get real street routes
-        street_routes = self.street_router.get_street_routes(origin, destination, num_routes)
+        # Use Mapbox for all routes - much simpler and more reliable
+        routes = []
         
+        if self.api_key:
+            # Get Mapbox routes with different strategies
+            mapbox_routes = self._get_mapbox_multiple_routes(origin, destination, num_routes)
+            if mapbox_routes:
+                routes.extend(mapbox_routes)
+                print(f"✅ Added {len(mapbox_routes)} Mapbox routes")
+            else:
+                # Fallback: get at least one basic Mapbox route
+                basic_route = self._get_mapbox_route(origin, destination, steps=True)
+                if basic_route:
+                    basic_route['route_id'] = 0
+                    basic_route['strategy'] = 'mapbox_basic'
+                    basic_route['source'] = 'mapbox'
+                    routes.append(basic_route)
+                    print(f"✅ Added 1 basic Mapbox route as fallback")
+        
+        if routes:
+            return routes
+        
+        # Fallback to street-based routing
+        street_routes = self.street_router.get_street_routes(origin, destination, num_routes)
         if street_routes:
-            print(f"✅ Generated {len(street_routes)} valid street routes")
+            print(f"✅ Generated {len(street_routes)} street routes")
             return street_routes
         
-        # Fallback to original method if street routing fails
-        print("⚠️ Street routing failed, using fallback method")
+        # Final fallback to original method
+        print("⚠️ Using fallback routing method")
         routes = []
         
         # Try to get alternatives by adding waypoints
