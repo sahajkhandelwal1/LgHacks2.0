@@ -34,11 +34,15 @@ class RiskScorer:
     
     def _load_model(self):
         """Load pre-trained model from disk."""
+        print(f"📁 Loading pre-trained model from {config.RISK_MODEL_PATH}")
         with open(config.RISK_MODEL_PATH, 'rb') as f:
             self.model = pickle.load(f)
+        print("✅ Model loaded successfully")
     
     def _train_model(self):
-        """Train XGBoost model on crime data."""
+        """Train Random Forest model on crime data with performance optimization."""
+        print("🤖 Training risk model...")
+        
         # Create training data from crime incidents
         crime_gdf = self.crime_processor.crime_gdf
         
@@ -47,52 +51,62 @@ class RiskScorer:
             self.model = None
             return
         
-        # Extract features
-        X = []
-        y = []
+        # Sample for faster training (use max 10K records)
+        if len(crime_gdf) > 10000:
+            crime_gdf = crime_gdf.sample(n=10000, random_state=42)
+            print(f"📊 Using {len(crime_gdf)} records for model training")
         
-        for idx, row in crime_gdf.iterrows():
-            # Features: lat, lon, day_of_week, hour
-            lat = row['lat']
-            lon = row['lon']
-            day_of_week = row.get('day_of_week', 0)
-            hour = row.get('hour', 12)
-            
-            # Crime type as severity indicator
-            crime_type = row.get('crime_type', 'other')
-            severity = self._get_crime_severity(crime_type)
-            
-            X.append([lat, lon, day_of_week, hour])
-            y.append(severity)
+        # Extract features efficiently using vectorized operations
+        valid_data = crime_gdf.dropna(subset=['lat', 'lon'])
         
-        # Create surrounding negative samples (no crime areas)
-        for _ in range(len(crime_gdf)):
-            lat = np.random.uniform(37.70, 37.80)
-            lon = np.random.uniform(-122.50, -122.40)
-            day_of_week = np.random.randint(0, 7)
-            hour = np.random.randint(0, 24)
-            
-            X.append([lat, lon, day_of_week, hour])
-            y.append(0)  # No crime
+        if len(valid_data) == 0:
+            self.model = None
+            return
         
-        X = np.array(X)
-        y = np.array(y)
+        # Features: lat, lon, day_of_week, hour
+        X = valid_data[['lat', 'lon', 'day_of_week', 'hour']].values
         
-        # Train Random Forest model
+        # Crime type as severity indicator
+        y = valid_data['crime_type'].apply(self._get_crime_severity).values
+        
+        # Create negative samples (no crime areas) - use fewer for faster training
+        n_negative = min(len(valid_data), 5000)  # Limit negative samples
+        negative_lats = np.random.uniform(37.70, 37.80, n_negative)
+        negative_lons = np.random.uniform(-122.50, -122.40, n_negative)
+        negative_days = np.random.randint(0, 7, n_negative)
+        negative_hours = np.random.randint(0, 24, n_negative)
+        
+        X_negative = np.column_stack([negative_lats, negative_lons, negative_days, negative_hours])
+        y_negative = np.zeros(n_negative)
+        
+        # Combine positive and negative samples
+        X_combined = np.vstack([X, X_negative])
+        y_combined = np.hstack([y, y_negative])
+        
+        # Train Random Forest model with optimized parameters
         self.model = RandomForestClassifier(
-            n_estimators=100,
-            max_depth=5,
-            random_state=42
+            n_estimators=50,  # Reduced for faster training
+            max_depth=4,      # Reduced for faster training
+            random_state=42,
+            n_jobs=-1         # Use all CPU cores
         )
-        self.model.fit(X, y)
+        
+        print("🔄 Training model...")
+        self.model.fit(X_combined, y_combined)
         
         # Save model
         os.makedirs(os.path.dirname(config.RISK_MODEL_PATH), exist_ok=True)
         with open(config.RISK_MODEL_PATH, 'wb') as f:
             pickle.dump(self.model, f)
+        
+        print(f"✅ Model trained and saved to {config.RISK_MODEL_PATH}")
     
     def _get_crime_severity(self, crime_type: str) -> int:
         """Map crime type to severity score (0-4) with higher variance."""
+        # Handle NaN or None values
+        if pd.isna(crime_type) or crime_type is None:
+            return 1  # Default severity for missing data
+        
         severity_map = {
             'assault': 4,      # Most severe
             'burglary': 3,     # High severity
@@ -100,7 +114,7 @@ class RiskScorer:
             'vandalism': 1,    # Low severity
             'other': 1         # Default low severity
         }
-        return severity_map.get(crime_type.lower(), 1)
+        return severity_map.get(str(crime_type).lower(), 1)
     
     def predict_risk(self, lat: float, lon: float, day_of_week: int = 0, 
                     hour: int = 20) -> float:

@@ -22,21 +22,45 @@ class CrimeDataProcessor:
         self._load_data()
     
     def _load_data(self):
-        """Load crime data from CSV file."""
+        """Load crime data from CSV file with performance optimization."""
         if not os.path.exists(self.crime_data_path):
             # Create sample data if file doesn't exist
             self._create_sample_data()
             return
         
+        # Load with sampling for performance
         df = pd.read_csv(self.crime_data_path)
         
-        # Expect columns: lat, lon, date, time, crime_type
-        # Convert to GeoDataFrame
-        geometry = [Point(xy) for xy in zip(df['lon'], df['lat'])]
-        self.crime_gdf = gpd.GeoDataFrame(df, geometry=geometry, crs='EPSG:4326')
+        # Sample data for faster processing (use 25K records max for good coverage)
+        if len(df) > 25000:
+            df = df.sample(n=25000, random_state=42)
+            print(f"📊 Sampled {len(df)} records from {len(pd.read_csv(self.crime_data_path))} total records for performance")
         
-        # Parse datetime if available
-        if 'datetime' in df.columns:
+        # Handle different CSV formats
+        if 'lat' in df.columns and 'lon' in df.columns:
+            # Sample format: lat, lon, datetime, crime_type
+            geometry = [Point(xy) for xy in zip(df['lon'], df['lat'])]
+            self.crime_gdf = gpd.GeoDataFrame(df, geometry=geometry, crs='EPSG:4326')
+            
+            if 'datetime' in df.columns:
+                self.crime_gdf['datetime'] = pd.to_datetime(self.crime_gdf['datetime'])
+                self.crime_gdf['day_of_week'] = self.crime_gdf['datetime'].dt.dayofweek
+                self.crime_gdf['hour'] = self.crime_gdf['datetime'].dt.hour
+        else:
+            # Real SF crime data format: Latitude, Longitude, Incident Datetime, Incident Category
+            # Map to expected column names
+            df_mapped = pd.DataFrame({
+                'lat': df['Latitude'],
+                'lon': df['Longitude'],
+                'datetime': df['Incident Datetime'],
+                'crime_type': df['Incident Category']
+            })
+            
+            # Convert to GeoDataFrame
+            geometry = [Point(xy) for xy in zip(df_mapped['lon'], df_mapped['lat'])]
+            self.crime_gdf = gpd.GeoDataFrame(df_mapped, geometry=geometry, crs='EPSG:4326')
+            
+            # Parse datetime
             self.crime_gdf['datetime'] = pd.to_datetime(self.crime_gdf['datetime'])
             self.crime_gdf['day_of_week'] = self.crime_gdf['datetime'].dt.dayofweek
             self.crime_gdf['hour'] = self.crime_gdf['datetime'].dt.hour

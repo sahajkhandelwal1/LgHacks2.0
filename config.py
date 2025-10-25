@@ -9,7 +9,7 @@ MAPBOX_API_KEY = os.getenv("MAPBOX_API_KEY", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
 # Data paths
-CRIME_DATA_PATH = os.getenv("CRIME_DATA_PATH", "data/sf_crime_sample.csv")
+CRIME_DATA_PATH = os.getenv("CRIME_DATA_PATH", "data/sf_crime_optimized.csv")
 
 # Mapbox API settings
 MAPBOX_DIRECTIONS_URL = "https://api.mapbox.com/directions/v5/mapbox/walking"

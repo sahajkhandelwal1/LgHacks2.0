@@ -3,6 +3,7 @@ import folium
 from folium import plugins
 from typing import List, Tuple, Dict, Optional
 import numpy as np
+import pandas as pd
 from data_processor import CrimeDataProcessor
 
 
@@ -118,7 +119,11 @@ class MapVisualizer:
                 'vandalism': 'beige',
                 'other': 'gray'
             }
-            color = colors.get(crime_type.lower(), 'gray')
+            # Handle NaN or None values
+            if pd.isna(crime_type) or crime_type is None:
+                color = 'gray'
+            else:
+                color = colors.get(str(crime_type).lower(), 'gray')
             
             folium.CircleMarker(
                 location=(lat, lon),

@@ -40,14 +40,34 @@ def initialize_app():
         os.makedirs(os.path.dirname(CRIME_DATA_PATH), exist_ok=True)
         create_sample_crime_csv(CRIME_DATA_PATH, n_samples=200)
     
-    # Initialize components
-    with st.spinner("Loading AI models and data..."):
-        st.session_state.crime_processor = CrimeDataProcessor(CRIME_DATA_PATH)
-        st.session_state.risk_scorer = initialize_risk_scorer(CRIME_DATA_PATH)
-        st.session_state.route_generator = initialize_route_generator(MAPBOX_API_KEY)
-        st.session_state.route_selector = initialize_route_selector(st.session_state.risk_scorer)
-        st.session_state.map_visualizer = initialize_map_visualizer(st.session_state.crime_processor)
-        st.session_state.explainer = initialize_route_explainer(OPENAI_API_KEY)
+    # Initialize components with progress tracking
+    progress_bar = st.progress(0)
+    status_text = st.empty()
+    
+    status_text.text("🔄 Loading crime data...")
+    progress_bar.progress(20)
+    st.session_state.crime_processor = CrimeDataProcessor(CRIME_DATA_PATH)
+    
+    status_text.text("🤖 Initializing risk model...")
+    progress_bar.progress(40)
+    st.session_state.risk_scorer = initialize_risk_scorer(CRIME_DATA_PATH)
+    
+    status_text.text("🗺️ Setting up routing...")
+    progress_bar.progress(60)
+    st.session_state.route_generator = initialize_route_generator(MAPBOX_API_KEY)
+    
+    status_text.text("🎯 Configuring route selector...")
+    progress_bar.progress(80)
+    st.session_state.route_selector = initialize_route_selector(st.session_state.risk_scorer)
+    st.session_state.map_visualizer = initialize_map_visualizer(st.session_state.crime_processor)
+    
+    status_text.text("💬 Loading AI explainer...")
+    progress_bar.progress(100)
+    st.session_state.explainer = initialize_route_explainer(OPENAI_API_KEY)
+    
+    status_text.text("✅ Ready!")
+    progress_bar.empty()
+    status_text.empty()
     
     st.session_state.initialized = True
 
