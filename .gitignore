@@ -49,3 +49,4 @@ data/*.geojson
 # Streamlit
 .streamlit/
 
+sf_crime_data.csv
