@@ -21,10 +21,10 @@ class RouteSelector:
     def select_safest_route(self, routes: List[Dict], day_of_week: int = 0, 
                            hour: int = 20) -> Tuple[Dict, Dict]:
         """
-        Select the safest route from candidates.
+        Select the safest route from real street routes.
         
         Args:
-            routes: List of route dictionaries with 'coordinates' and 'distance'
+            routes: List of street route dictionaries with 'coordinates' and 'distance'
             day_of_week: Day of week (0=Monday, 6=Sunday)
             hour: Hour of day (0-23)
         
@@ -34,12 +34,15 @@ class RouteSelector:
         if not routes:
             return None, {}
         
+        print(f"🔍 Analyzing {len(routes)} street routes for safety...")
         route_scores = {}
         
         for i, route in enumerate(routes):
             coords = route.get('coordinates', [])
             if not coords:
                 continue
+            
+            print(f"  📍 Route {i+1}: {len(coords)} points, {route.get('distance', 0):.0f}m")
             
             # Score route segments
             risk_scores = self.risk_scorer.score_route_segments(coords, day_of_week, hour)
@@ -51,15 +54,21 @@ class RouteSelector:
                 'cost': total_cost,
                 'avg_risk': np.mean(risk_scores),
                 'max_risk': np.max(risk_scores),
-                'risk_scores': risk_scores
+                'risk_scores': risk_scores,
+                'route_id': route.get('route_id', i),
+                'strategy': route.get('strategy', 'unknown')
             }
+            
+            print(f"    ⚠️ Avg Risk: {np.mean(risk_scores):.1f}, Max Risk: {np.max(risk_scores):.1f}")
         
-        # Select route with minimum cost
+        # Select route with minimum cost (safest)
         best_idx = min(route_scores.keys(), key=lambda x: route_scores[x]['cost'])
         selected_route = routes[best_idx]
         
         # Add scoring info to route
         selected_route['scoring'] = route_scores[best_idx]
+        
+        print(f"✅ Selected Route {best_idx+1} as safest (strategy: {route_scores[best_idx]['strategy']})")
         
         return selected_route, route_scores
     
