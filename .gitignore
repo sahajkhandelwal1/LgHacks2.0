@@ -46,8 +46,13 @@ data/*.geojson
 *.pkl
 *.joblib
 
+# Large crime data files (too big for GitHub)
+data/sf_crime_data.csv
+sf_crime_data.csv
+
+# Keep optimized data (small enough for GitHub)
+!data/sf_crime_optimized.csv
+!data/sf_crime_sample.csv
+
 # Streamlit
 .streamlit/
-
-sf_crime_data.csv
-data/sf_crime_data.csv
